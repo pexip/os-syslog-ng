@@ -1,0 +1,25 @@
+commit c5602daad14bf3c1f51bfaf7fbfcf684b8f45034
+Author: Hofi <hofione@gmail.com>
+Date:   Mon May 4 10:40:57 2026 +0200
+
+    tls-verifier: use dedicated ASN1_STRING field accessors instead of direct member access
+    
+    Signed-off-by: Hofi <hofione@gmail.com>
+
+diff --git a/lib/transport/tls-verifier.c b/lib/transport/tls-verifier.c
+index d5d599350..23dfd3bc2 100644
+--- a/lib/transport/tls-verifier.c
++++ b/lib/transport/tls-verifier.c
+@@ -220,10 +220,10 @@ tls_verify_certificate_name(X509 *cert, const gchar *host_name)
+                 {
+                   gchar dotted_ip[64] = {0};
+                   int addr_family = AF_INET;
+-                  if (gen_name->d.iPAddress->length == 16)
++                  if (ASN1_STRING_length(gen_name->d.iPAddress) == 16)
+                     addr_family = AF_INET6;
+ 
+-                  if (inet_ntop(addr_family, gen_name->d.iPAddress->data, dotted_ip, sizeof(dotted_ip)))
++                  if (inet_ntop(addr_family, ASN1_STRING_get0_data(gen_name->d.iPAddress), dotted_ip, sizeof(dotted_ip)))
+                     {
+                       g_strlcpy(pattern_buf, dotted_ip, sizeof(pattern_buf));
+                       found = TRUE;

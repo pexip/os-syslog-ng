@@ -1,0 +1,139 @@
+commit a769be0504b3d82a238c938958e55696f2050958
+Author: Hofi <hofione@gmail.com>
+Date:   Fri Oct 9 11:58:04 2026 +0200
+
+    tls: Fix build with OpenSSL 4.0
+    
+    OpenSSL 4.0 constified several X509 getters (X509_get_ext,
+    X509_get_subject_name, X509_get_issuer_name) and deprecated
+    X509_NAME_get_text_by_NID(), breaking the -Werror build.
+    
+    Signed-off-by: Hofi <hofione@gmail.com>
+
+--- a/lib/compat/openssl_support.c
++++ b/lib/compat/openssl_support.c
+@@ -26,6 +26,7 @@
+ #include "thread-utils.h"
+ #include <openssl/ssl.h>
+ #include <openssl/bn.h>
++#include <string.h>
+ 
+ #if !SYSLOG_NG_HAVE_DECL_SSL_CTX_GET0_PARAM
+ X509_VERIFY_PARAM *SSL_CTX_get0_param(SSL_CTX *ctx)
+@@ -48,6 +49,35 @@
+ }
+ #endif
+ 
++/* replacement for the OSSL_DEPRECATEDIN_4_0 X509_NAME_get_text_by_NID() */
++int
++syslog_ng_x509_name_get_text_by_NID(const X509_NAME *name, int nid, char *buf, int len)
++{
++  if (len <= 0)
++    return 0;
++
++  int idx = X509_NAME_get_index_by_NID(name, nid, -1);
++  if (idx < 0)
++    return -1;
++
++  /* casts below: X509_NAME_get_entry()/X509_NAME_ENTRY_get_data() only started
++   * returning const pointers in OpenSSL 4.0; the data is never modified here */
++  X509_NAME_ENTRY *entry = (X509_NAME_ENTRY *) X509_NAME_get_entry(name, idx);
++  if (!entry)
++    return -1;
++
++  ASN1_STRING *data = (ASN1_STRING *) X509_NAME_ENTRY_get_data(entry);
++  if (!data)
++    return -1;
++
++  int data_len = ASN1_STRING_length(data);
++  int copy_len = (data_len < len - 1) ? data_len : (len - 1);
++
++  memcpy(buf, ASN1_STRING_get0_data(data), copy_len);
++  buf[copy_len] = '\0';
++
++  return copy_len;
++}
+ 
+ /* ThreadID callbacks for various OpenSSL versions */
+ #if OPENSSL_VERSION_NUMBER < 0x10000000
+--- a/lib/compat/openssl_support.h
++++ b/lib/compat/openssl_support.h
+@@ -42,6 +42,8 @@
+ uint32_t X509_get_extension_flags(X509 *x);
+ #endif
+ 
++int syslog_ng_x509_name_get_text_by_NID(const X509_NAME *name, int nid, char *buf, int len);
++
+ #if SYSLOG_NG_HAVE_DECL_EVP_MD_CTX_RESET
+ #include <openssl/evp.h>
+ #define EVP_MD_CTX_cleanup EVP_MD_CTX_reset
+--- a/lib/transport/tls-context.h
++++ b/lib/transport/tls-context.h
+@@ -148,6 +148,6 @@
+ TLSContext *tls_context_ref(TLSContext *self);
+ void tls_context_unref(TLSContext *self);
+ 
+-void tls_x509_format_dn(X509_NAME *name, GString *dn);
++void tls_x509_format_dn(const X509_NAME *name, GString *dn);
+ 
+ #endif
+--- a/lib/transport/tls-session.c
++++ b/lib/transport/tls-session.c
+@@ -23,6 +23,7 @@
+ #include "transport/tls-session.h"
+ #include "transport/tls-context.h"
+ #include "str-utils.h"
++#include "compat/openssl_support.h"
+ 
+ #include <glib/gstdio.h>
+ #include <openssl/x509_vfy.h>
+@@ -144,7 +145,7 @@
+ }
+ 
+ void
+-tls_x509_format_dn(X509_NAME *name, GString *dn)
++tls_x509_format_dn(const X509_NAME *name, GString *dn)
+ {
+   BIO *bio;
+   gchar *buf;
+@@ -539,11 +540,11 @@
+       if(cert)
+         {
+           self->peer_info.found = 1; /* mark this found so we don't keep checking on every callback */
+-          X509_NAME *name = X509_get_subject_name(cert);
++          const X509_NAME *name = X509_get_subject_name(cert);
+ 
+-          X509_NAME_get_text_by_NID(name, NID_commonName, self->peer_info.cn, X509_MAX_CN_LEN);
+-          X509_NAME_get_text_by_NID(name, NID_organizationName, self->peer_info.o, X509_MAX_O_LEN);
+-          X509_NAME_get_text_by_NID(name, NID_organizationalUnitName, self->peer_info.ou, X509_MAX_OU_LEN);
++          syslog_ng_x509_name_get_text_by_NID(name, NID_commonName, self->peer_info.cn, X509_MAX_CN_LEN);
++          syslog_ng_x509_name_get_text_by_NID(name, NID_organizationName, self->peer_info.o, X509_MAX_O_LEN);
++          syslog_ng_x509_name_get_text_by_NID(name, NID_organizationalUnitName, self->peer_info.ou, X509_MAX_OU_LEN);
+ 
+           X509_free(cert);
+         }
+--- a/lib/transport/tls-verifier.c
++++ b/lib/transport/tls-verifier.c
+@@ -189,7 +189,8 @@
+       STACK_OF(GENERAL_NAME) *alt_names;
+       GENERAL_NAME *gen_name;
+ 
+-      ext = X509_get_ext(cert, ext_ndx);
++      /* cast needed as X509_get_ext() only started returning a const pointer in OpenSSL 4.0 */
++      ext = (X509_EXTENSION *) X509_get_ext(cert, ext_ndx);
+       alt_names = X509V3_EXT_d2i(ext);
+       if (alt_names)
+         {
+@@ -240,10 +241,10 @@
+     {
+       /* hmm. there was no subjectAltName (this is deprecated, but still
+        * widely used), look up the Subject, most specific CN */
+-      X509_NAME *name;
++      const X509_NAME *name;
+ 
+       name = X509_get_subject_name(cert);
+-      if (X509_NAME_get_text_by_NID(name, NID_commonName, pattern_buf, sizeof(pattern_buf)) != -1)
++      if (syslog_ng_x509_name_get_text_by_NID(name, NID_commonName, pattern_buf, sizeof(pattern_buf)) != -1)
+         {
+           result = tls_wildcard_match(host_name, pattern_buf);
+         }

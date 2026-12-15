@@ -3,3 +3,5 @@
 0003-Fix-transport-accepting-incorrect-wildcards.patch
 systemd_default_prio.patch
 openssl3-support.patch
+pexip_backport_a769be0504b3d82a238c938958e55696f2050958.diff
+pexip_backport_c5602daad14bf3c1f51bfaf7fbfcf684b8f45034.diff
